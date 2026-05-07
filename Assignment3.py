@@ -529,27 +529,166 @@ results = [
 
 
 
-f, nf, nh = 4, 40, 50
+# f, nf, nh = 4, 40, 50
+# n_out = 32 // f
+# n_p   = n_out * n_out
+
+# print(f"\nf={f}, nf={nf}, nh={nh} — width experiment")
+
+# MX_tr = images_to_MX(X_train, f)
+# MX_va = images_to_MX(X_val,   f)
+# MX_te = images_to_MX(X_test,  f)
+
+# params = initialize_network(f, nf, nh, n_p)
+
+# trained, train_losses, val_losses, train_accs, val_accs, update_steps = mini_batch_gd_increasing(
+#     MX_tr, Y_train, y_train,
+#     MX_va, Y_val,   y_val,
+#     params, n_p, nf,
+#     eta_min=1e-5, eta_max=1e-1,
+#     step_1=800, n_cycles=3, lam=0.003, n_batch=100)
+
+# _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+# print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+
+# plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps,
+#             title='f4_nf40_nh50_longer')
+
+
+# exercise 4: label smoothing
+def label_smooth(Y, eps=0.1, K=10):
+    return Y * (1 - eps) + eps / K
+
+def backward_pass_smooth(MX, params, conv_flat, X1, P, Y, n_p, nf, n, lam, eps=0.1):
+    W1 = params['W1']
+    W2 = params['W2']
+    Fs = params['Fs']
+
+    Y_smooth = label_smooth(Y, eps=eps)
+    G = -(Y_smooth - P)
+
+    grad_W2 = (1/n) * G @ X1.T + 2*lam*W2
+    grad_b2 = (1/n) * np.sum(G, axis=1, keepdims=True)
+
+    G = W2.T @ G
+    G = G * (X1 > 0)
+
+    grad_W1 = (1/n) * G @ conv_flat.T + 2*lam*W1
+    grad_b1 = (1/n) * np.sum(G, axis=1, keepdims=True)
+
+    G_batch = W1.T @ G
+    G_batch = G_batch * (conv_flat > 0)
+
+    GG      = G_batch.reshape((n_p, nf, n), order='C')
+    MXt     = np.transpose(MX, (1, 0, 2))
+
+    grad_Fs = (1/n) * np.einsum('ijn, jln -> il', MXt, GG, optimize=True) + 2*lam*Fs
+    G_batch_3d = G_batch.reshape((n_p, nf, n), order='C')
+    grad_bf = (1/n) * np.sum(G_batch_3d, axis=(0, 2), keepdims=False).reshape(nf, 1)
+
+    return {'Fs': grad_Fs,
+            'W1': grad_W1, 'b1': grad_b1,
+            'W2': grad_W2, 'b2': grad_b2, 'bf': grad_bf}
+
+
+def mini_batch_gd_increasing_smooth(MX_train, Y_train, y_train, MX_val, Y_val, y_val,
+                                     params, n_p, nf, eta_min, eta_max, step_1, n_cycles,
+                                     lam, n_batch, smooth=False, eps=0.1):
+    trained = copy.deepcopy(params)
+    n   = Y_train.shape[1]
+    rng = np.random.default_rng(42)
+
+    train_losses, val_losses = [], []
+    train_accs,   val_accs   = [], []
+    update_steps             = []
+
+    idx     = rng.permutation(n)
+    MX_shuf = MX_train[:, :, idx]
+    Y_shuf  = Y_train[:, idx]
+    y_shuf  = y_train[idx]
+    batch_pos = 0
+
+    t = 0
+    for cycle in range(n_cycles):
+        n_s         = step_1 * (2 ** cycle)
+        cycle_steps = 2 * n_s
+
+        for step in range(cycle_steps):
+            if batch_pos + n_batch > n:
+                idx       = rng.permutation(n)
+                MX_shuf   = MX_train[:, :, idx]
+                Y_shuf    = Y_train[:, idx]
+                y_shuf    = y_train[idx]
+                batch_pos = 0
+
+            MX_batch  = MX_shuf[:, :, batch_pos:batch_pos+n_batch]
+            Y_batch   = Y_shuf[:, batch_pos:batch_pos+n_batch]
+            batch_pos += n_batch
+
+            eta_t = cyclic_lr(step, eta_min, eta_max, n_s)
+
+            conv_flat, X1, P = forward_pass(MX_batch, trained, n_p, nf, n_batch)
+
+            if smooth:
+                grads = backward_pass_smooth(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam, eps)
+            else:
+                grads = backward_pass(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam)
+
+            for key in trained:
+                trained[key] -= eta_t * grads[key]
+
+            if t % 100 == 0:
+                conv_flat_t, X1_t, P_t = forward_pass(MX_train, trained, n_p, nf, n)
+                conv_flat_v, X1_v, P_v = forward_pass(MX_val,   trained, n_p, nf, Y_val.shape[1])
+
+                t_loss = compute_loss(P_t, y_train)
+                v_loss = compute_loss(P_v, y_val)
+                t_acc  = compute_accuracy(P_t, y_train)
+                v_acc  = compute_accuracy(P_v, y_val)
+
+                train_losses.append(t_loss); val_losses.append(v_loss)
+                train_accs.append(t_acc);    val_accs.append(v_acc)
+                update_steps.append(t)
+
+                print(f'cycle={cycle} t={t:5d} | eta={eta_t:.5f} | train loss={t_loss:.3f} acc={t_acc:.3f} | val loss={v_loss:.3f} acc={v_acc:.3f}')
+
+            t += 1
+
+    return trained, train_losses, val_losses, train_accs, val_accs, update_steps
+
+
+f, nf, nh = 4, 40, 300
 n_out = 32 // f
 n_p   = n_out * n_out
-
-print(f"\nf={f}, nf={nf}, nh={nh} — width experiment")
 
 MX_tr = images_to_MX(X_train, f)
 MX_va = images_to_MX(X_val,   f)
 MX_te = images_to_MX(X_test,  f)
 
+# without label smoothing
+print("Without label smoothing")
 params = initialize_network(f, nf, nh, n_p)
-
-trained, train_losses, val_losses, train_accs, val_accs, update_steps = mini_batch_gd_increasing(
-    MX_tr, Y_train, y_train,
-    MX_va, Y_val,   y_val,
+trained_no_smooth, tl, vl, ta, va, us = mini_batch_gd_increasing_smooth(
+    MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
     params, n_p, nf,
     eta_min=1e-5, eta_max=1e-1,
-    step_1=800, n_cycles=3, lam=0.003, n_batch=100)
+    step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=False)
 
-_, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
-print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+_, _, P_te = forward_pass(MX_te, trained_no_smooth, n_p, nf, X_test.shape[1])
+print(f"Test accuracy (no smooth): {compute_accuracy(P_te, y_test):.4f}")
+plot_curves(tl, vl, ta, va, us, title='f4_nf40_nh300_no_smooth')
 
-plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps,
-            title='f4_nf40_nh50_longer')
+# with label smoothing
+print("With label smoothing")
+params = initialize_network(f, nf, nh, n_p)
+trained_smooth, tl_s, vl_s, ta_s, va_s, us_s = mini_batch_gd_increasing_smooth(
+    MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
+    params, n_p, nf,
+    eta_min=1e-5, eta_max=1e-1,
+    step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=True, eps=0.1)
+
+_, _, P_te_s = forward_pass(MX_te, trained_smooth, n_p, nf, X_test.shape[1])
+print(f"Test accuracy (smooth): {compute_accuracy(P_te_s, y_test):.4f}")
+plot_curves(tl_s, vl_s, ta_s, va_s, us_s, title='f4_nf40_nh300_smooth')
+
+
