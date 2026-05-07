@@ -293,6 +293,69 @@ def mini_batch_gd(MX_train, Y_train, y_train, MX_val, Y_val, y_val,
 
     return trained, train_losses, val_losses, train_accs, val_accs, update_steps
 
+
+# doubles each cycle
+def mini_batch_gd_increasing(MX_train, Y_train, y_train, MX_val, Y_val, y_val,
+                              params, n_p, nf, eta_min, eta_max, step_1, n_cycles, lam, n_batch):
+    trained = copy.deepcopy(params)
+    n   = Y_train.shape[1]
+    rng = np.random.default_rng(42)
+
+    train_losses, val_losses = [], []
+    train_accs,   val_accs   = [], []
+    update_steps             = []
+
+    idx     = rng.permutation(n)
+    MX_shuf = MX_train[:, :, idx]
+    Y_shuf  = Y_train[:, idx]
+    y_shuf  = y_train[idx]
+    batch_pos = 0
+
+    t = 0
+    for cycle in range(n_cycles):
+        n_s          = step_1 * (2 ** cycle)   
+        cycle_steps  = 2 * n_s
+
+        for step in range(cycle_steps):
+            if batch_pos + n_batch > n:
+                idx       = rng.permutation(n)
+                MX_shuf   = MX_train[:, :, idx]
+                Y_shuf    = Y_train[:, idx]
+                y_shuf    = y_train[idx]
+                batch_pos = 0
+
+            MX_batch  = MX_shuf[:, :, batch_pos:batch_pos+n_batch]
+            Y_batch   = Y_shuf[:, batch_pos:batch_pos+n_batch]
+            batch_pos += n_batch
+
+            eta_t = cyclic_lr(step, eta_min, eta_max, n_s)
+
+            conv_flat, X1, P = forward_pass(MX_batch, trained, n_p, nf, n_batch)
+            grads = backward_pass(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam)
+
+            for key in trained:
+                trained[key] -= eta_t * grads[key]
+
+            if t % 100 == 0:
+                conv_flat_t, X1_t, P_t = forward_pass(MX_train, trained, n_p, nf, n)
+                conv_flat_v, X1_v, P_v = forward_pass(MX_val,   trained, n_p, nf, Y_val.shape[1])
+
+                t_loss = compute_loss(P_t, y_train)
+                v_loss = compute_loss(P_v, y_val)
+                t_acc  = compute_accuracy(P_t, y_train)
+                v_acc  = compute_accuracy(P_v, y_val)
+
+                train_losses.append(t_loss); val_losses.append(v_loss)
+                train_accs.append(t_acc);    val_accs.append(v_acc)
+                update_steps.append(t)
+
+                print(f'cycle={cycle} t={t:5d} | eta={eta_t:.5f} | train loss={t_loss:.3f} acc={t_acc:.3f} | val loss={v_loss:.3f} acc={v_acc:.3f}')
+
+            t += 1
+
+    return trained, train_losses, val_losses, train_accs, val_accs, update_steps
+
+
 def plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps, title=''):
     fig, axs = plt.subplots(1, 2, figsize=(12, 4))
     fig.suptitle(title)
@@ -367,63 +430,126 @@ architectures = [
     {'f': 16, 'nf': 160, 'nh': 50},
 ]
 
-results = []
+results = [
+    {'f': 2,  'nf': 3,   'test_acc': 0.5162, 'time': 208.3},
+    {'f': 4,  'nf': 10,  'test_acc': 0.5602, 'time': 165.4},
+    {'f': 8,  'nf': 40,  'test_acc': 0.5850, 'time': 146.6},
+    {'f': 16, 'nf': 160, 'test_acc': 0.5648, 'time': 241.1},
+]
 
-for arch in architectures:
-    f   = arch['f']
-    nf  = arch['nf']
-    nh  = arch['nh']
-    n_out = 32 // f
-    n_p   = n_out * n_out
+# for arch in architectures:
+#     f   = arch['f']
+#     nf  = arch['nf']
+#     nh  = arch['nh']
+#     n_out = 32 // f
+#     n_p   = n_out * n_out
 
-    print(f"\nf={f}, nf={nf}, nh={nh}")
+#     print(f"\nf={f}, nf={nf}, nh={nh}")
 
-    print("Computing MX...")
-    t0       = time.time()
-    MX_tr    = images_to_MX(X_train, f)
-    MX_va    = images_to_MX(X_val,   f)
-    MX_te    = images_to_MX(X_test,  f)
+#     print("Computing MX...")
+#     t0       = time.time()
+#     MX_tr    = images_to_MX(X_train, f)
+#     MX_va    = images_to_MX(X_val,   f)
+#     MX_te    = images_to_MX(X_test,  f)
 
-    params   = initialize_network(f, nf, nh, n_p)
+#     params   = initialize_network(f, nf, nh, n_p)
 
-    trained, train_losses, val_losses, train_accs, val_accs, update_steps = mini_batch_gd(
-        MX_tr, Y_train, y_train,
-        MX_va, Y_val,   y_val,
-        params, n_p, nf,
-        eta_min=1e-5, eta_max=1e-1,
-        n_s=800, n_cycles=3, lam=0.003, n_batch=100)
+#     trained, train_losses, val_losses, train_accs, val_accs, update_steps = mini_batch_gd(
+#         MX_tr, Y_train, y_train,
+#         MX_va, Y_val,   y_val,
+#         params, n_p, nf,
+#         eta_min=1e-5, eta_max=1e-1,
+#         n_s=800, n_cycles=3, lam=0.003, n_batch=100)
 
-    t1 = time.time()
-    elapsed = t1 - t0
+#     t1 = time.time()
+#     elapsed = t1 - t0
 
-    _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
-    test_acc   = compute_accuracy(P_te, y_test)
+#     _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+#     test_acc   = compute_accuracy(P_te, y_test)
 
-    print(f"Test accuracy: {test_acc:.4f}  Time: {elapsed:.1f}s")
-    results.append({'f': f, 'nf': nf, 'test_acc': test_acc, 'time': elapsed})
+#     print(f"Test accuracy: {test_acc:.4f}  Time: {elapsed:.1f}s")
+#     results.append({'f': f, 'nf': nf, 'test_acc': test_acc, 'time': elapsed})
 
-    plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps,
-                title=f'f{f}_nf{nf}_nh{nh}_3cycles')
+#     plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps,
+#                 title=f'f{f}_nf{nf}_nh{nh}_3cycles')
 
-# bar charts
-labels    = [f"f={r['f']},nf={r['nf']}" for r in results]
-test_accs = [r['test_acc'] for r in results]
-times     = [r['time']     for r in results]
+# for arch in [{'f': 4, 'nf': 10, 'nh': 50}, {'f': 8, 'nf': 40, 'nh': 50}]:
+#     f     = arch['f']
+#     nf    = arch['nf']
+#     nh    = arch['nh']
+#     n_out = 32 // f
+#     n_p   = n_out * n_out
 
-fig, axs = plt.subplots(1, 2, figsize=(12, 4))
+#     print(f"\nf={f}, nf={nf}, nh={nh} — train for longer")
 
-axs[0].bar(labels, test_accs, color='steelblue')
-axs[0].set_ylabel('Test Accuracy')
-axs[0].set_title('Test Accuracy per Architecture')
-axs[0].set_ylim(0, 1)
+#     MX_tr = images_to_MX(X_train, f)
+#     MX_va = images_to_MX(X_val,   f)
+#     MX_te = images_to_MX(X_test,  f)
 
-axs[1].bar(labels, times, color='coral')
-axs[1].set_ylabel('Training Time (s)')
-axs[1].set_title('Training Time per Architecture')
+#     params = initialize_network(f, nf, nh, n_p)
 
-plt.tight_layout()
-plt.savefig('bar_charts_architectures.png', dpi=150, bbox_inches='tight')
-plt.show()
+#     trained, train_losses, val_losses, train_accs, val_accs, update_steps = mini_batch_gd_increasing(
+#         MX_tr, Y_train, y_train,
+#         MX_va, Y_val,   y_val,
+#         params, n_p, nf,
+#         eta_min=1e-5, eta_max=1e-1,
+#         step_1=800, n_cycles=3, lam=0.003, n_batch=100)
 
-for r in results:
-    print(f"f={r['f']:2d} nf={r['nf']:3d} | test_acc={r['test_acc']:.4f} | time={r['time']:.1f}s")
+#     _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+#     test_acc   = compute_accuracy(P_te, y_test)
+#     print(f"Test accuracy: {test_acc:.4f}")
+
+#     plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps,
+#                 title=f'f{f}_nf{nf}_nh{nh}_longer')
+
+
+
+# # bar charts
+# labels    = [f"f={r['f']},nf={r['nf']}" for r in results]
+# test_accs = [r['test_acc'] for r in results]
+# times     = [r['time']     for r in results]
+
+# fig, axs = plt.subplots(1, 2, figsize=(12, 4))
+
+# axs[0].bar(labels, test_accs, color='steelblue')
+# axs[0].set_ylabel('Test Accuracy')
+# axs[0].set_title('Test Accuracy per Architecture')
+# axs[0].set_ylim(0, 1)
+
+# axs[1].bar(labels, times, color='coral')
+# axs[1].set_ylabel('Training Time (s)')
+# axs[1].set_title('Training Time per Architecture')
+
+# plt.tight_layout()
+# plt.savefig('bar_charts_architectures.png', dpi=150, bbox_inches='tight')
+# plt.show()
+
+# for r in results:
+#     print(f"f={r['f']:2d} nf={r['nf']:3d} | test_acc={r['test_acc']:.4f} | time={r['time']:.1f}s")
+
+
+
+f, nf, nh = 4, 40, 50
+n_out = 32 // f
+n_p   = n_out * n_out
+
+print(f"\nf={f}, nf={nf}, nh={nh} — width experiment")
+
+MX_tr = images_to_MX(X_train, f)
+MX_va = images_to_MX(X_val,   f)
+MX_te = images_to_MX(X_test,  f)
+
+params = initialize_network(f, nf, nh, n_p)
+
+trained, train_losses, val_losses, train_accs, val_accs, update_steps = mini_batch_gd_increasing(
+    MX_tr, Y_train, y_train,
+    MX_va, Y_val,   y_val,
+    params, n_p, nf,
+    eta_min=1e-5, eta_max=1e-1,
+    step_1=800, n_cycles=3, lam=0.003, n_batch=100)
+
+_, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+
+plot_curves(train_losses, val_losses, train_accs, val_accs, update_steps,
+            title='f4_nf40_nh50_longer')
