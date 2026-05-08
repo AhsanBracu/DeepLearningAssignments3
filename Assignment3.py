@@ -683,16 +683,331 @@ MX_te = images_to_MX(X_test,  f)
 # plot_curves(tl, vl, ta, va, us, title='f4_nf40_nh300_no_smooth')
 
 # with label smoothing
-print(f"\nBonus Step 1: f={f}, nf={nf}, nh={nh} — wider network")
+# print(f"\nBonus Step 1: f={f}, nf={nf}, nh={nh} — wider network")
+# params = initialize_network(f, nf, nh, n_p)
+
+# trained, tl, vl, ta, va, us = mini_batch_gd_increasing_smooth(
+#     MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
+#     params, n_p, nf,
+#     eta_min=1e-5, eta_max=1e-1,
+#     step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=True, eps=0.1)
+
+# _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+# print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+# plot_curves(tl, vl, ta, va, us, title='bonus_f4_nf80_nh500_smooth')
+
+# data augmentation: horizontal flip 
+def augment_MX(X_train, y_indices, f):
+    n_out = 32 // f
+    n_p   = n_out * n_out
+    n     = len(y_indices)
+    X_ims = np.transpose(X_train[:, y_indices].reshape((32, 32, 3, n), order='F'), (1, 0, 2, 3))
+    MX    = np.zeros((n_p, f*f*3, n), dtype=np.float32)
+    for i in range(n):
+        im = X_ims[:, :, :, i]
+        if np.random.rand() < 0.5:
+            im = im[:, ::-1, :]  
+        l = 0
+        for row in range(n_out):
+            for col in range(n_out):
+                patch = im[row*f:(row+1)*f, col*f:(col+1)*f, :]
+                MX[l, :, i] = patch.reshape((f*f*3,), order='C')
+                l += 1
+    return MX
+
+def augment_batch_MX(X_flat, indices, f):
+    n     = len(indices)
+    n_out = 32 // f
+    n_p   = n_out * n_out
+    X_ims = np.transpose(X_flat[:, indices].reshape((32, 32, 3, n), order='F'), (1, 0, 2, 3))
+    MX    = np.zeros((n_p, f*f*3, n), dtype=np.float32)
+    for i in range(n):
+        im = X_ims[:, :, :, i]
+        if np.random.rand() < 0.5:
+            im = im[:, ::-1, :]
+        l = 0
+        for row in range(n_out):
+            for col in range(n_out):
+                patch = im[row*f:(row+1)*f, col*f:(col+1)*f, :]
+                MX[l, :, i] = patch.reshape((f*f*3,), order='C')
+                l += 1
+    return MX
+
+def mini_batch_gd_augment(X_train_raw, Y_train, y_train, MX_val, Y_val, y_val,
+                           params, n_p, nf, f, eta_min, eta_max, step_1, n_cycles,
+                           lam, n_batch, smooth=False, eps=0.1):
+    trained = copy.deepcopy(params)
+    n   = Y_train.shape[1]
+    rng = np.random.default_rng(42)
+
+    train_losses, val_losses = [], []
+    train_accs,   val_accs   = [], []
+    update_steps             = []
+
+    batch_pos = 0
+    idx       = rng.permutation(n)
+    Y_shuf    = Y_train[:, idx]
+    y_shuf    = y_train[idx]
+
+    t = 0
+    for cycle in range(n_cycles):
+        n_s         = step_1 * (2 ** cycle)
+        cycle_steps = 2 * n_s
+
+        for step in range(cycle_steps):
+            if batch_pos + n_batch > n:
+                idx       = rng.permutation(n)
+                Y_shuf    = Y_train[:, idx]
+                y_shuf    = y_train[idx]
+                batch_pos = 0
+
+            batch_idx = idx[batch_pos:batch_pos+n_batch]
+            Y_batch   = Y_shuf[:, batch_pos:batch_pos+n_batch]
+            batch_pos += n_batch
+
+            # augment on the fly for this batch
+            MX_batch = augment_batch_MX(X_train_raw, batch_idx, f)
+
+            eta_t = cyclic_lr(step, eta_min, eta_max, n_s)
+
+            conv_flat, X1, P = forward_pass(MX_batch, trained, n_p, nf, n_batch)
+
+            if smooth:
+                grads = backward_pass_smooth(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam, eps)
+            else:
+                grads = backward_pass(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam)
+
+            for key in trained:
+                trained[key] -= eta_t * grads[key]
+
+            if t % 100 == 0:
+                conv_flat_t, X1_t, P_t = forward_pass(MX_tr, trained, n_p, nf, n)
+                conv_flat_v, X1_v, P_v = forward_pass(MX_va, trained, n_p, nf, Y_val.shape[1])
+
+                t_loss = compute_loss(P_t, y_train)
+                v_loss = compute_loss(P_v, y_val)
+                t_acc  = compute_accuracy(P_t, y_train)
+                v_acc  = compute_accuracy(P_v, y_val)
+
+                train_losses.append(t_loss); val_losses.append(v_loss)
+                train_accs.append(t_acc);    val_accs.append(v_acc)
+                update_steps.append(t)
+
+                print(f'cycle={cycle} t={t:5d} | eta={eta_t:.5f} | train loss={t_loss:.3f} acc={t_acc:.3f} | val loss={v_loss:.3f} acc={v_acc:.3f}')
+
+            t += 1
+
+    return trained, train_losses, val_losses, train_accs, val_accs, update_steps
+
+# print(f"\nBonus Step 2: f={f}, nf={nf}, nh={nh} — wider + augmentation")
+# params = initialize_network(f, nf, nh, n_p)
+
+# trained, tl, vl, ta, va, us = mini_batch_gd_augment(
+#     X_train, Y_train, y_train,
+#     MX_va, Y_val, y_val,
+#     params, n_p, nf, f,
+#     eta_min=1e-5, eta_max=1e-1,
+#     step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=True, eps=0.1)
+
+# _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+# print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+# plot_curves(tl, vl, ta, va, us, title='bonus_f4_nf80_nh500_augment')
+
+
+def mini_batch_gd_augment_fast(MX_train_orig, MX_train_flip, Y_train, y_train, MX_val, Y_val, y_val,
+                                params, n_p, nf, eta_min, eta_max, step_1, n_cycles,
+                                lam, n_batch, smooth=False, eps=0.1):
+    trained = copy.deepcopy(params)
+    n   = Y_train.shape[1]
+    rng = np.random.default_rng(42)
+
+    train_losses, val_losses = [], []
+    train_accs,   val_accs   = [], []
+    update_steps             = []
+
+    batch_pos = 0
+    idx       = rng.permutation(n)
+    Y_shuf    = Y_train[:, idx]
+    y_shuf    = y_train[idx]
+
+    t = 0
+    for cycle in range(n_cycles):
+        n_s         = step_1 * (2 ** cycle)
+        cycle_steps = 2 * n_s
+
+        for step in range(cycle_steps):
+            if batch_pos + n_batch > n:
+                idx       = rng.permutation(n)
+                Y_shuf    = Y_train[:, idx]
+                y_shuf    = y_train[idx]
+                batch_pos = 0
+
+            batch_idx = idx[batch_pos:batch_pos+n_batch]
+            Y_batch   = Y_shuf[:, batch_pos:batch_pos+n_batch]
+            batch_pos += n_batch
+
+            flip_mask = np.random.rand(n_batch) < 0.5
+            MX_batch  = np.where(
+                flip_mask[np.newaxis, np.newaxis, :],
+                MX_train_flip[:, :, batch_idx],
+                MX_train_orig[:, :, batch_idx]
+            )
+
+            eta_t = cyclic_lr(step, eta_min, eta_max, n_s)
+
+            conv_flat, X1, P = forward_pass(MX_batch, trained, n_p, nf, n_batch)
+
+            if smooth:
+                grads = backward_pass_smooth(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam, eps)
+            else:
+                grads = backward_pass(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam)
+
+            for key in trained:
+                trained[key] -= eta_t * grads[key]
+
+            if t % 100 == 0:
+                conv_flat_t, X1_t, P_t = forward_pass(MX_tr_orig, trained, n_p, nf, n)
+                conv_flat_v, X1_v, P_v = forward_pass(MX_va,      trained, n_p, nf, Y_val.shape[1])
+
+                t_loss = compute_loss(P_t, y_train)
+                v_loss = compute_loss(P_v, y_val)
+                t_acc  = compute_accuracy(P_t, y_train)
+                v_acc  = compute_accuracy(P_v, y_val)
+
+                train_losses.append(t_loss); val_losses.append(v_loss)
+                train_accs.append(t_acc);    val_accs.append(v_acc)
+                update_steps.append(t)
+
+                print(f'cycle={cycle} t={t:5d} | eta={eta_t:.5f} | train loss={t_loss:.3f} acc={t_acc:.3f} | val loss={v_loss:.3f} acc={v_acc:.3f}')
+
+            t += 1
+
+    return trained, train_losses, val_losses, train_accs, val_accs, update_steps
+
+
+# pre-compute original and flipped MX
+# f, nf, nh = 4, 80, 500
+# n_out = 32 // f
+# n_p   = n_out * n_out
+
+# print("Computing MX original...")
+# MX_tr_orig = images_to_MX(X_train, f)
+
+# print("Computing MX flipped...")
+# X_train_flip = X_train.reshape(32, 32, 3, X_train.shape[1], order='F')
+# X_train_flip = X_train_flip[:, ::-1, :, :].reshape(3072, X_train.shape[1], order='F')
+# MX_tr_flip   = images_to_MX(X_train_flip, f)
+
+# print("Computing MX val and test...")
+# MX_va = images_to_MX(X_val,   f)
+# MX_te = images_to_MX(X_test,  f)
+
+# print(f"\nBonus Step 2: f={f}, nf={nf}, nh={nh} — wider + augmentation")
+# params = initialize_network(f, nf, nh, n_p)
+
+# trained, tl, vl, ta, va, us = mini_batch_gd_augment_fast(
+#     MX_tr_orig, MX_tr_flip, Y_train, y_train,
+#     MX_va, Y_val, y_val,
+#     params, n_p, nf,
+#     eta_min=1e-5, eta_max=1e-1,
+#     step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=True, eps=0.1)
+
+# _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+# print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+# plot_curves(tl, vl, ta, va, us, title='bonus_f4_nf80_nh500_augment')
+
+def cyclic_lr_decay(step, eta_min, eta_max_base, n_s, cycle, decay=0.8):
+    eta_max = eta_max_base * (decay ** cycle)
+    if step <= n_s:
+        return eta_min + (step / n_s) * (eta_max - eta_min)
+    else:
+        return eta_max - ((step - n_s) / n_s) * (eta_max - eta_min)
+
+def mini_batch_gd_decay(MX_train, Y_train, y_train, MX_val, Y_val, y_val,
+                         params, n_p, nf, eta_min, eta_max, step_1, n_cycles,
+                         lam, n_batch, smooth=False, eps=0.1, decay=0.8):
+    trained = copy.deepcopy(params)
+    n   = Y_train.shape[1]
+    rng = np.random.default_rng(42)
+
+    train_losses, val_losses = [], []
+    train_accs,   val_accs   = [], []
+    update_steps             = []
+
+    idx     = rng.permutation(n)
+    MX_shuf = MX_train[:, :, idx]
+    Y_shuf  = Y_train[:, idx]
+    y_shuf  = y_train[idx]
+    batch_pos = 0
+
+    t = 0
+    for cycle in range(n_cycles):
+        n_s         = step_1 * (2 ** cycle)
+        cycle_steps = 2 * n_s
+
+        for step in range(cycle_steps):
+            if batch_pos + n_batch > n:
+                idx       = rng.permutation(n)
+                MX_shuf   = MX_train[:, :, idx]
+                Y_shuf    = Y_train[:, idx]
+                y_shuf    = y_train[idx]
+                batch_pos = 0
+
+            MX_batch  = MX_shuf[:, :, batch_pos:batch_pos+n_batch]
+            Y_batch   = Y_shuf[:, batch_pos:batch_pos+n_batch]
+            batch_pos += n_batch
+
+            eta_t = cyclic_lr_decay(step, eta_min, eta_max, n_s, cycle, decay)
+
+            conv_flat, X1, P = forward_pass(MX_batch, trained, n_p, nf, n_batch)
+
+            if smooth:
+                grads = backward_pass_smooth(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam, eps)
+            else:
+                grads = backward_pass(MX_batch, trained, conv_flat, X1, P, Y_batch, n_p, nf, n_batch, lam)
+
+            for key in trained:
+                trained[key] -= eta_t * grads[key]
+
+            if t % 100 == 0:
+                conv_flat_t, X1_t, P_t = forward_pass(MX_train, trained, n_p, nf, n)
+                conv_flat_v, X1_v, P_v = forward_pass(MX_val,   trained, n_p, nf, Y_val.shape[1])
+
+                t_loss = compute_loss(P_t, y_train)
+                v_loss = compute_loss(P_v, y_val)
+                t_acc  = compute_accuracy(P_t, y_train)
+                v_acc  = compute_accuracy(P_v, y_val)
+
+                train_losses.append(t_loss); val_losses.append(v_loss)
+                train_accs.append(t_acc);    val_accs.append(v_acc)
+                update_steps.append(t)
+
+                print(f'cycle={cycle} t={t:5d} | eta={eta_t:.5f} | train loss={t_loss:.3f} acc={t_acc:.3f} | val loss={v_loss:.3f} acc={v_acc:.3f}')
+
+            t += 1
+
+    return trained, train_losses, val_losses, train_accs, val_accs, update_steps
+
+
+f, nf, nh = 4, 80, 500
+n_out = 32 // f
+n_p   = n_out * n_out
+
+MX_tr = images_to_MX(X_train, f)
+MX_va = images_to_MX(X_val,   f)
+MX_te = images_to_MX(X_test,  f)
+
+print(f"\nBonus Step 3: f={f}, nf={nf}, nh={nh} — wider + label smooth + eta_max decay")
 params = initialize_network(f, nf, nh, n_p)
 
-trained, tl, vl, ta, va, us = mini_batch_gd_increasing_smooth(
-    MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
+trained, tl, vl, ta, va, us = mini_batch_gd_decay(
+    MX_tr, Y_train, y_train,
+    MX_va, Y_val,   y_val,
     params, n_p, nf,
     eta_min=1e-5, eta_max=1e-1,
-    step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=True, eps=0.1)
+    step_1=800, n_cycles=4, lam=0.0025, n_batch=100,
+    smooth=True, eps=0.1, decay=0.8)
 
 _, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
 print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
-plot_curves(tl, vl, ta, va, us, title='bonus_f4_nf80_nh500_smooth')
-
+plot_curves(tl, vl, ta, va, us, title='bonus_f4_nf80_nh500_decay')
