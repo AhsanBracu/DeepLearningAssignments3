@@ -657,7 +657,11 @@ def mini_batch_gd_increasing_smooth(MX_train, Y_train, y_train, MX_val, Y_val, y
     return trained, train_losses, val_losses, train_accs, val_accs, update_steps
 
 
-f, nf, nh = 4, 40, 300
+# f, nf, nh = 4, 40, 300
+# n_out = 32 // f
+# n_p   = n_out * n_out
+
+f, nf, nh = 4, 80, 500
 n_out = 32 // f
 n_p   = n_out * n_out
 
@@ -666,29 +670,29 @@ MX_va = images_to_MX(X_val,   f)
 MX_te = images_to_MX(X_test,  f)
 
 # without label smoothing
-print("Without label smoothing")
-params = initialize_network(f, nf, nh, n_p)
-trained_no_smooth, tl, vl, ta, va, us = mini_batch_gd_increasing_smooth(
-    MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
-    params, n_p, nf,
-    eta_min=1e-5, eta_max=1e-1,
-    step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=False)
+# print("Without label smoothing")
+# params = initialize_network(f, nf, nh, n_p)
+# trained_no_smooth, tl, vl, ta, va, us = mini_batch_gd_increasing_smooth(
+#     MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
+#     params, n_p, nf,
+#     eta_min=1e-5, eta_max=1e-1,
+#     step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=False)
 
-_, _, P_te = forward_pass(MX_te, trained_no_smooth, n_p, nf, X_test.shape[1])
-print(f"Test accuracy (no smooth): {compute_accuracy(P_te, y_test):.4f}")
-plot_curves(tl, vl, ta, va, us, title='f4_nf40_nh300_no_smooth')
+# _, _, P_te = forward_pass(MX_te, trained_no_smooth, n_p, nf, X_test.shape[1])
+# print(f"Test accuracy (no smooth): {compute_accuracy(P_te, y_test):.4f}")
+# plot_curves(tl, vl, ta, va, us, title='f4_nf40_nh300_no_smooth')
 
 # with label smoothing
-print("With label smoothing")
+print(f"\nBonus Step 1: f={f}, nf={nf}, nh={nh} — wider network")
 params = initialize_network(f, nf, nh, n_p)
-trained_smooth, tl_s, vl_s, ta_s, va_s, us_s = mini_batch_gd_increasing_smooth(
+
+trained, tl, vl, ta, va, us = mini_batch_gd_increasing_smooth(
     MX_tr, Y_train, y_train, MX_va, Y_val, y_val,
     params, n_p, nf,
     eta_min=1e-5, eta_max=1e-1,
     step_1=800, n_cycles=4, lam=0.0025, n_batch=100, smooth=True, eps=0.1)
 
-_, _, P_te_s = forward_pass(MX_te, trained_smooth, n_p, nf, X_test.shape[1])
-print(f"Test accuracy (smooth): {compute_accuracy(P_te_s, y_test):.4f}")
-plot_curves(tl_s, vl_s, ta_s, va_s, us_s, title='f4_nf40_nh300_smooth')
-
+_, _, P_te = forward_pass(MX_te, trained, n_p, nf, X_test.shape[1])
+print(f"Test accuracy: {compute_accuracy(P_te, y_test):.4f}")
+plot_curves(tl, vl, ta, va, us, title='bonus_f4_nf80_nh500_smooth')
 
